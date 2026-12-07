@@ -182,3 +182,50 @@ karaoke e massimo due righe. Se una frase non entra, viene divisa temporalmente:
 dinamico e nessun comando dedicato a un video.
 
 Vedi `docs/16_CAPTION_ENGINE_AND_MOBILE_SUBTITLES.md` dalla radice della repository.
+
+## Ricerca visuale nell'archivio B-roll
+
+Dalla chat si può chiedere «Cerca tre dettagli del manipolo laser, due secondi ciascuno».
+`search_broll_archive` confronta il testo italiano con fotogrammi dei video locali e restituisce
+fino a tre estratti con anteprima GIF, nome file, intervallo sorgente e frequenza originale.
+La durata richiesta usa i fotogrammi della timeline verticale a 30 fps (1–120, default 60).
+Le finestre indicizzate durano al massimo quattro secondi. Il punteggio ordina i candidati.
+Verificare visivamente il dispositivo prima di usarlo in un video clinico.
+
+### Preparazione sul PC di montaggio
+
+Usare la copia del bridge che contiene le modifiche locali più recenti. Se un altro montaggio
+o aggiornamento è in corso, completarlo prima di intervenire sul runtime. Integrare il commit
+sul ramo della postazione, con il normale backup e la procedura di riavvio del profilo.
+I due comandi richiedono `CAP_VERTICAL_SOCIAL`. L'indice risiede accanto a `state_path`.
+
+Nell'ambiente Python del bridge, installare le dipendenze opzionali e preparare una volta i due
+snapshot compatibili. Il seguente esempio PowerShell usa le revisioni provate insieme.
+Eseguire dalla directory di Creative03 con il suo ambiente Python attivo.
+
+```powershell
+python -m pip install -r requirements-broll.txt
+$modelRoot = Join-Path $env:LOCALAPPDATA 'ARPHE\BrollModels'
+$imageModel = Join-Path $modelRoot 'clip-image'
+$textModel = Join-Path $modelRoot 'clip-italiano'
+hf download sentence-transformers/clip-ViT-B-32 --revision 327ab6726d33c0e22f920c83f2ff9e4bd38ca37f --local-dir $imageModel --include "*.json" "*.txt" "*.safetensors" --exclude "onnx/*" "openvino/*"
+hf download sentence-transformers/clip-ViT-B-32-multilingual-v1 --revision 58edf8cada9e398793dca955574a48cbb7f18be2 --local-dir $textModel --include "*.json" "*.txt" "*.safetensors" --exclude "onnx/*" "openvino/*"
+python scripts/index_broll.py --config "<creative_config.json della postazione>" --folder "<cartella B-roll locale>" --image-model $imageModel --text-model $textModel
+```
+
+Scegliere una cartella leggibile sul PC e compresa nelle `media_roots` del profilo. L'indice
+usa immagini campionate dai video e si aggiorna rilanciando lo stesso comando dopo l'aggiunta
+di nuovi file. L'analisi e la ricerca usano i modelli in locale. Il bridge restituisce
+alla chat solo le anteprime richieste e i dati dei candidati. Il riepilogo dell'indicizzatore
+indica i file con timestamp variabili o discontinui che richiedono una copia a frequenza costante.
+
+### Prova in timeline
+
+1. Aggiornare il catalogo dell'app personale e verificare la presenza dei due nuovi comandi.
+2. Richiedere uno spezzone di due secondi e confrontare le anteprime. Selezionare un candidato
+   con `select_broll_candidate`, gli stessi estremi sorgente ricevuti e il frame di destinazione.
+   Per collocarlo su una frase utilizzare il timestamp del montaggio interessato.
+3. Passare l'azione restituita a `prepare_vertical_social_plan` e usare la normale approvazione
+   e applicazione sul montaggio provvisorio. La selezione da sola prepara l'azione.
+4. Per il primo collaudo verificare la posizione e la durata dell'inserto, la voce originale e
+   l'immagine a inizio e fine. Ripetere con una sorgente di frequenza diversa se presente.

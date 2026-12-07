@@ -59,3 +59,107 @@ class BrollPlanTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(2, result["track_index"])
         self.assertEqual(2, pool.payload[0]["trackIndex"])
+
+
+class ArchiveBrollApplyTests(unittest.TestCase):
+    def setUp(self):
+        from fractions import Fraction
+        from unittest.mock import Mock
+
+        self.source = Path("archivio") / "laser.mov"
+        self.fps = Fraction(25)
+        self.action = {
+            "type": "B_ROLL_PROVIDED", "state": "APPROVED", "reason": "Dettaglio manipolo",
+            "archive_candidate_id": "laser-7", "asset_path": str(self.source),
+            "source_range": {"start_frame": 100, "end_frame": 150},
+            "source_fps_num": 25, "source_fps_den": 1,
+            "timeline_range": {"start_frame": 15, "end_frame": 75},
+        }
+        self.track_count = 2
+        self.timeline = Mock()
+        self.timeline.GetName.return_value = "__ARPHE_VERTICAL_PLAN"
+        self.timeline.GetStartFrame.return_value = 108000
+        self.timeline.GetSetting.return_value = "30.0"
+        self.timeline.GetTrackCount.side_effect = lambda kind: self.track_count
+        self.timeline.AddTrack.side_effect = self.add_track
+        self.timeline.DeleteTrack.side_effect = self.delete_track
+        self.project = Mock()
+        self.project.GetSetting.return_value = "30"
+        self.pool = self.project.GetMediaPool.return_value
+        self.placed = Mock()
+        self.placed.GetDuration.return_value = 60
+        self.placed.GetStart.return_value = 108015
+        self.pool.AppendToTimeline.return_value = [self.placed]
+
+    def add_track(self, kind):
+        self.assertEqual("video", kind)
+        self.track_count += 1
+        return True
+
+    def delete_track(self, kind, index):
+        self.assertEqual(("video", 3), (kind, index))
+        self.track_count -= 1
+        return True
+
+    def apply(self):
+        from bridge.vertical_social_broll import apply_provided_broll
+        with patch("bridge.vertical_social_broll.allowed_media", return_value=self.source), \
+             patch("bridge.broll_search.get_broll_source", return_value=(self.source, self.fps)), \
+             patch("bridge.vertical_social_broll.import_media_item", return_value=object()):
+            return apply_provided_broll(object(), self.project, self.timeline,
+                                        SimpleNamespace(), self.action, 200)
+
+    def test_native_ranges_and_timeline_start_offset(self):
+        from fractions import Fraction
+        for num, den, native_frames in [(25, 1, 50), (50, 1, 100), (30000, 1001, 60), (60000, 1001, 120)]:
+            with self.subTest(fps=(num, den)):
+                self.track_count = 2
+                self.fps = Fraction(num, den)
+                self.action.update(source_fps_num=num, source_fps_den=den)
+                self.action["source_range"]["end_frame"] = 100 + native_frames
+                self.assertTrue(self.apply()["ok"])
+                item = self.pool.AppendToTimeline.call_args.args[0][0]
+                self.assertEqual((100, 100 + native_frames, 108015, 3, 1), (
+                    item["startFrame"], item["endFrame"], item["recordFrame"], item["trackIndex"], item["mediaType"]))
+        self.timeline.DeleteTrack.assert_not_called()
+
+    def test_stale_rate_fails_before_creating_track(self):
+        from fractions import Fraction
+        from bridge.safety import ValidationError
+        self.fps = Fraction(24)
+        with self.assertRaisesRegex(ValidationError, "frequenza"):
+            self.apply()
+        self.timeline.AddTrack.assert_not_called()
+
+    def test_timeline_rate_checked_even_with_matching_project_default(self):
+        from bridge.safety import ValidationError
+        self.timeline.GetSetting.return_value = "25"
+        with self.assertRaisesRegex(ValidationError, "30 fps"):
+            self.apply()
+        self.timeline.AddTrack.assert_not_called()
+        self.timeline.GetSetting.return_value = ""
+        self.assertTrue(self.apply()["ok"])
+
+    def test_rejects_wrong_duration_or_invalid_rate(self):
+        from bridge.safety import ValidationError
+        for key, value in [("source_fps_num", 20), ("source_fps_num", None),
+                           ("source_fps_den", 0), ("source_fps_den", True)]:
+            with self.subTest(key=key, value=value), patch.dict(self.action, {key: value}):
+                with self.assertRaises(ValidationError):
+                    self.apply()
+        self.timeline.AddTrack.assert_not_called()
+
+    def test_failures_remove_only_new_track_and_allow_clean_retry(self):
+        from bridge.safety import ValidationError
+        for duration, start, items in [(61, 108015, [self.placed]), (60, 15, [self.placed]),
+                                       (60, 108015, []), (60, 108015, [self.placed, self.placed])]:
+            with self.subTest(duration=duration, start=start, count=len(items)):
+                self.placed.GetDuration.return_value = duration
+                self.placed.GetStart.return_value = start
+                self.pool.AppendToTimeline.return_value = items
+                with self.assertRaisesRegex(ValidationError, "Read-back"):
+                    self.apply()
+                self.assertEqual(2, self.track_count)
+        self.pool.AppendToTimeline.return_value = [self.placed]
+        self.assertTrue(self.apply()["ok"])
+        self.assertEqual(3, self.track_count)

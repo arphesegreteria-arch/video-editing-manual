@@ -12,6 +12,8 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
+from .broll_preview import preview_gif
+from .broll_search import get_broll_source, prepare_broll_selection, search_broll
 from .audit import write_audit
 from .asset_tools import add_asset, set_music_bed as do_set_music_bed
 from .audio_tools import audio_job as do_audio_job, start_audio_job as do_start_audio_job
@@ -735,6 +737,46 @@ def verify_branded_longform_job(job_id: str) -> dict[str, Any]:
         result = do_verify_branded_timelines(project, job)
         return {"ok": True, "job_id": job_id, "state": job.state, **result}
     except Exception as exc: return _error(exc)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def search_broll_archive(query: str, duration_frames: int = 60, limit: int = 3) -> CallToolResult:
+    """Search the local archive in Italian and return ranked silent previews for a 30 fps edit."""
+    previews = []
+    try:
+        config = load_config()
+        _require_vertical_social(config)
+        candidates = search_broll(config, query, duration_frames, limit)
+        for candidate in candidates:
+            try:
+                start, end = candidate["start_frame"], candidate["end_frame"]
+                path, fps = get_broll_source(config, candidate["candidate_id"], start, end)
+                preview = preview_gif(path, start, end, fps)
+                previews.append(TextContent(type="text", text=candidate["candidate_id"]))
+                previews.append(Image(data=preview, format="gif").to_image_content())
+                candidate["preview_available"] = True
+            except Exception as exc:
+                candidate["preview_available"] = False
+                candidate["preview_error"] = str(exc)
+        result = {"ok": True, "timeline_fps": 30, "candidates": candidates}
+    except Exception as exc:
+        result = _error(exc)
+    content = [TextContent(type="text", text=json.dumps(result, ensure_ascii=False)), *previews]
+    return CallToolResult(content=content, structuredContent=result, isError=not result["ok"])
+
+
+@mcp.tool(annotations=READ_ONLY)
+def select_broll_candidate(candidate_id: str, start_frame: int, end_frame: int,
+                           timeline_start_frame: int, reason: str) -> dict[str, Any]:
+    """After the user's choice, return a B_ROLL_PROVIDED action for the existing vertical plan."""
+    try:
+        config = load_config()
+        _require_vertical_social(config)
+        action = prepare_broll_selection(config, candidate_id, start_frame, end_frame,
+                                         timeline_start_frame, reason)
+        return {"ok": True, "action": action}
+    except Exception as exc:
+        return _error(exc)
 
 
 @mcp.tool(annotations=READ_ONLY)

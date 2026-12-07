@@ -1,0 +1,2 @@
+# Optional, installed alongside the bridge requirements on the indexing/search workstation.
+sentence-transformers[image]>=5.7,<6
